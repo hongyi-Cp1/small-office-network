@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | 01 | 两台 PC 互通（同一广播域） | `lab-01-两台PC互通.pkt` | ✅ 已跑通（文件丢失，需重建保存） |
 | 02 | 同交换机划 VLAN，验证二层隔离 | `lab-02-VLAN隔离.pkt` | ✅ 已跑通 |
-| 03 | 三层交换机做 VLAN 间路由 | — | ⬜ |
+| 03 | 三层交换机做 VLAN 间路由 | `lab-03-三层交换VLAN间路由.pkt` | ✅ 已跑通 |
 | 04 | 路由器出口 + NAT | — | ⬜ |
 | 05 | ACL 验证访问控制矩阵 | — | ⬜ |
 
@@ -193,11 +193,92 @@ PC0 要访问 192.168.20.11 时发现目标不在自己的网段，就把包交�
 
 | 检查项 | 结果 |
 | --- | --- |
-| 改 IP 前 ping | |
-| 配好 SVI 后 ping | |
-| `show ip interface brief` 里 Vlan10/Vlan20 | |
+| 改 IP 前 ping（VLAN 隔离） | 100% loss |
+| 配好 SVI 后 ping | 3/4 通（第 1 包 ARP 超时，正常）；再 ping 4/4 |
+| `show ip interface brief` 里 Vlan10/Vlan20 | 192.168.10.1 / 192.168.20.1，均 up/up |
+| `sh ip route` | `C 192.168.10.0/24 Vlan10`、`C 192.168.20.0/24 Vlan20` |
+| `sh int trunk` | Gi0/1 trunking，allowed 与 active 均为 10,20 |
 
 存成 `labs/lab-03-三层交换VLAN间路由.pkt`。
+
+---
+
+## 实验 04：出口路由器 + NAT
+
+**目标**：加一台 2911 当出口，配 NAT，让内网 PC 能访问"外网"（用一台路由器模拟 ISP）。
+
+### 拓扑新增
+
+- 3560 `Fa0/1`（改成路由口）↔ 2911 `Gi0/1`：`10.255.255.2/30` ↔ `10.255.255.1/30`
+- 2911 `Gi0/0` ↔ ISP 路由器 `Gi0/0`：`200.1.1.2/30` ↔ `200.1.1.1/30`
+- ISP 上加一个 loopback `8.8.8.8/32`，模拟"公网上的服务器"
+
+### 3560 上
+
+```text
+conf t
+int fa0/1
+no switchport
+ip address 10.255.255.2 255.255.255.252
+no shutdown
+exit
+ip route 0.0.0.0 0.0.0.0 10.255.255.1
+end
+wr
+```
+
+### 2911（出口）上
+
+```text
+en
+conf t
+int gi0/1
+ip address 10.255.255.1 255.255.255.252
+no shutdown
+exit
+int gi0/0
+ip address 200.1.1.2 255.255.255.252
+no shutdown
+exit
+ip route 0.0.0.0 0.0.0.0 200.1.1.1
+ip route 192.168.0.0 255.255.0.0 10.255.255.2
+access-list 1 permit 192.168.0.0 0.0.255.255
+int gi0/1
+ip nat inside
+exit
+int gi0/0
+ip nat outside
+exit
+ip nat inside source list 1 interface gi0/0 overload
+end
+wr
+```
+
+### ISP 上（模拟互联网）
+
+```text
+en
+conf t
+int gi0/0
+ip address 200.1.1.1 255.255.255.252
+no shutdown
+exit
+int loopback 0
+ip address 8.8.8.8 255.255.255.255
+exit
+end
+wr
+```
+
+### 验证
+
+- PC0 上 `ping 8.8.8.8` → 应该通
+- 2911 上 `show ip nat translations` → 看到 `192.168.10.10` 被翻译成 `200.1.1.2`
+- 2911 上 `show ip route` → 有默认路由和 `192.168.0.0/16` 的回程路由
+
+### 为什么 2911 上必须有那条回来的路由
+
+`ip route 192.168.0.0 255.255.0.0 10.255.255.2` —— 没有它，包能从 3560 送到 2911，但**回包找不到 3560**，结果就是「去得了、回不来」。这是 NAT/出口配置里最容易漏的一行。
 
 ---
 
