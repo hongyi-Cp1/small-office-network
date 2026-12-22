@@ -5,7 +5,7 @@
 | 编号 | 主题 | 文件 | 状态 |
 | --- | --- | --- | --- |
 | 01 | 两台 PC 互通（同一广播域） | `lab-01-两台PC互通.pkt` | ✅ 已跑通（文件丢失，需重建保存） |
-| 02 | 同交换机划 VLAN，验证二层隔离 | `lab-02-VLAN隔离.pkt` | ⬜ 进行中 |
+| 02 | 同交换机划 VLAN，验证二层隔离 | `lab-02-VLAN隔离.pkt` | ✅ 已跑通 |
 | 03 | 三层交换机做 VLAN 间路由 | — | ⬜ |
 | 04 | 路由器出口 + NAT | — | ⬜ |
 | 05 | ACL 验证访问控制矩阵 | — | ⬜ |
@@ -95,14 +95,115 @@ VLAN 把一个物理交换机切成多个广播域。PC0 的 ARP 请求只在 VL
 | 检查项 | 结果 |
 | --- | --- |
 | ping 之前 | 4/4 通 |
-| 划 VLAN 之后 | |
-| `sh vl br` 里 Fa0/1 在 | |
-| `sh vl br` 里 Fa0/2 在 | |
+| 划 VLAN 之后 | Request timed out（4 包全丢） |
+| `sh vl br` 里 Fa0/1 在 | VLAN 10 `DEV` |
+| `sh vl br` 里 Fa0/2 在 | VLAN 20 `SALES` |
 
 存成 `labs/lab-02-VLAN隔离.pkt`。
 
 ---
 
-## 实验 03 预告：让它们重新通
+## 实验 03：三层交换机做 VLAN 间路由
 
-实验 02 的“不通”是二层隔离的结果。要通，得在三层上做路由 —— 加一台 **3560 三层交换机**，配 SVI 当网关，IP 网段也换到规划里的 `192.168.10.0/24` 和 `192.168.20.0/24`。
+**目标**：给 VLAN 10 和 VLAN 20 各配一个网关（SVI），让 PC0 和 PC1 跨 VLAN 重新 ping 通。
+
+### 拓扑改动
+
+在实验 02 基础上加一台 **3560-24PS** 当核心：
+
+```text
+PC0 (VLAN 10) ── 2960 Fa0/1         3560 Gi0/1 ── SVI VLAN 10: 192.168.10.1
+PC1 (VLAN 20) ── 2960 Fa0/2   2960 Gi0/1 ──(trunk)──┘  SVI VLAN 20: 192.168.20.1
+```
+
+两端都连 **2960 的 Gi0/1 ↔ 3560 的 Gi0/1**，线缆用直通线。
+
+两台 PC 换到规划里的网段（**别忘了网关**）：
+
+| 主机 | IP | 掩码 | 网关 |
+| --- | --- | --- | --- |
+| PC0（VLAN 10） | 192.168.10.10 | 255.255.255.0 | 192.168.10.1 |
+| PC1（VLAN 20） | 192.168.20.11 | 255.255.255.0 | 192.168.20.1 |
+
+### 2960（接入交换机）
+
+```text
+en
+conf t
+int gi0/1
+switchport mode trunk
+switchport trunk allowed vlan 10,20
+end
+wr
+```
+
+### 3560（核心三层交换机）
+
+```text
+en
+conf t
+ip routing
+vlan 10
+vlan 20
+exit
+int gi0/1
+switchport trunk encapsulation dot1q
+switchport mode trunk
+switchport trunk allowed vlan 10,20
+exit
+int vlan 10
+ip address 192.168.10.1 255.255.255.0
+no shutdown
+exit
+int vlan 20
+ip address 192.168.20.1 255.255.255.0
+no shutdown
+exit
+end
+wr
+```
+
+> 3560 配 trunk 前必须多敲一句 `switchport trunk encapsulation dot1q`（它默认可能是 auto/L3），这是 3560 和 2960 的一个区别，报错时先检查这句。
+
+### 验证
+
+3560 上：
+
+```text
+show ip interface brief
+```
+
+应该看到 `Vlan10`、`Vlan20` 都是 `up/up`，地址分别是 `.1`。
+
+PC0 上：
+
+```text
+ping 192.168.20.11
+```
+
+**这次应该重新 4/4 通** —— 网关起作用了。
+
+### 为什么能通
+
+VLAN 10 和 VLAN 20 在二层是隔离的，但 3560 同时拥有这两个 VLAN 的虚拟接口（SVI），它**同时站在两个广播域里**。
+PC0 要访问 192.168.20.11 时发现目标不在自己的网段，就把包交给网关（SVI VLAN 10）→ 3560 查路由表 → 从 SVI VLAN 20 发出去 → 到 PC1；回程同理。
+**这就是“三层交换机做 VLAN 间路由”的本质。**
+
+### 记录（做完填）
+
+| 检查项 | 结果 |
+| --- | --- |
+| 改 IP 前 ping | |
+| 配好 SVI 后 ping | |
+| `show ip interface brief` 里 Vlan10/Vlan20 | |
+
+存成 `labs/lab-03-三层交换VLAN间路由.pkt`。
+
+---
+
+## 常见卡点
+
+- **`vl` 还是 `v1`**：命令里全是字母 `vlan` 的缩写 `vl`（字母 L），没有数字 1。看不清就打全称 `show vlan brief`；想偷懒就打完按 **Tab**，是字母它才会补全、是数字 1 会报错，立刻能分辨。
+- **`% Invalid input`**：`^` 指着哪里，就是那一段没被识别。**那一行没执行**，前面执行过的都还在。
+- **一报错就 `end` 退出**：不用，报错后还在原模式，改对接着敲就行。
+- **配置立刻生效**：不需要重启设备，改完的下一秒 ping 结果就变了。
